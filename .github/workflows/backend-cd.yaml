@@ -1,3 +1,4 @@
+
 name: Backend Continuous Deployment
 
 on:
@@ -55,6 +56,7 @@ jobs:
     needs: [lint, test]
     steps:
       - uses: actions/checkout@v4
+
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@v4
         with:
@@ -62,9 +64,11 @@ jobs:
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
           aws-region: ${{ env.AWS_REGION }}
+
       - name: Login to Amazon ECR
         id: login-ecr
         uses: aws-actions/amazon-ecr-login@v2
+
       - name: Build and Push Backend Image
         env:
           ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
@@ -85,11 +89,34 @@ jobs:
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
           aws-region: ${{ env.AWS_REGION }}
+
       - name: Configure kubectl
         run: |
           aws eks update-kubeconfig --region "$AWS_REGION" --name "$EKS_CLUSTER_NAME"
+
       - name: Deploy Backend Image
         run: |
           IMAGE_URI="$AWS_ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com/$ECR_REPOSITORY:$GITHUB_SHA"
+
+          echo "Deploying image: $IMAGE_URI"
+
           kubectl set image deployment/backend backend="$IMAGE_URI"
-          kubectl rollout status deployment/backend --timeout=180s
+
+          if ! kubectl rollout status deployment/backend --timeout=180s; then
+            echo "===== DEPLOYMENT DETAILS ====="
+            kubectl describe deployment backend || true
+
+            echo "===== POD STATUS ====="
+            kubectl get pods -o wide || true
+
+            echo "===== POD DETAILS ====="
+            kubectl describe pods || true
+
+            echo "===== BACKEND CONTAINER LOGS ====="
+            kubectl logs deployment/backend --all-containers=true --tail=100 || true
+
+            echo "===== RECENT KUBERNETES EVENTS ====="
+            kubectl get events --sort-by=.lastTimestamp | tail -40 || true
+
+            exit 1
+          fi
