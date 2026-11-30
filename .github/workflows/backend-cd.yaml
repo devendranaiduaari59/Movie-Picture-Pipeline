@@ -131,6 +131,7 @@ jobs:
       - name: Check EKS Cluster and Worker Nodes
         run: |
           echo "===== EKS CLUSTER ====="
+
           aws eks describe-cluster \
             --name "$EKS_CLUSTER_NAME" \
             --region "$AWS_REGION" \
@@ -141,16 +142,18 @@ jobs:
           kubectl get nodes -o wide || true
 
           echo "===== EKS NODE GROUPS ====="
+
           aws eks list-nodegroups \
             --cluster-name "$EKS_CLUSTER_NAME" \
             --region "$AWS_REGION" || true
 
-          echo "===== NODE GROUP DETAILS ====="
           NODE_GROUPS=$(aws eks list-nodegroups \
             --cluster-name "$EKS_CLUSTER_NAME" \
             --region "$AWS_REGION" \
             --query 'nodegroups[]' \
             --output text)
+
+          echo "===== NODE GROUP DETAILS ====="
 
           for NG in $NODE_GROUPS; do
             echo "Inspecting node group: $NG"
@@ -185,6 +188,38 @@ jobs:
                 --output json || true
             done
           done
+
+          echo "===== NODE GROUP SCALING ACTIVITIES ====="
+
+          for NG in $NODE_GROUPS; do
+            ASG_NAMES=$(aws eks describe-nodegroup \
+              --cluster-name "$EKS_CLUSTER_NAME" \
+              --nodegroup-name "$NG" \
+              --region "$AWS_REGION" \
+              --query 'nodegroup.resources.autoScalingGroups[].name' \
+              --output text)
+
+            for ASG in $ASG_NAMES; do
+              echo "Checking scaling activities: $NG"
+
+              aws autoscaling describe-scaling-activities \
+                --auto-scaling-group-name "$ASG" \
+                --max-items 10 \
+                --region "$AWS_REGION" \
+                --query 'Activities[].{Status:StatusCode,Description:Description,Cause:Cause}' \
+                --output table || true
+            done
+          done
+
+          echo "===== EC2 INSTANCE DETAILS ====="
+
+          INSTANCE_IDS="i-06394c17cf940481a i-06eeb85a67eb5e6bb"
+
+          aws ec2 describe-instances \
+            --instance-ids $INSTANCE_IDS \
+            --region "$AWS_REGION" \
+            --query 'Reservations[].Instances[].{Instance:InstanceId,State:State.Name,PrivateIP:PrivateIpAddress,Subnet:SubnetId,LaunchTime:LaunchTime,IAMProfile:IamInstanceProfile.Arn}' \
+            --output table || true
 
           echo "===== NODE DETAILS ====="
           kubectl describe nodes || true
