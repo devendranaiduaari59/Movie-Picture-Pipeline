@@ -163,6 +163,29 @@ jobs:
               --output json || true
           done
 
+          echo "===== NODE GROUP EC2 INSTANCES ====="
+
+          for NG in $NODE_GROUPS; do
+            echo "Checking node group: $NG"
+
+            ASG_NAMES=$(aws eks describe-nodegroup \
+              --cluster-name "$EKS_CLUSTER_NAME" \
+              --nodegroup-name "$NG" \
+              --region "$AWS_REGION" \
+              --query 'nodegroup.resources.autoScalingGroups[].name' \
+              --output text)
+
+            for ASG in $ASG_NAMES; do
+              echo "Auto Scaling Group: $ASG"
+
+              aws autoscaling describe-auto-scaling-groups \
+                --auto-scaling-group-names "$ASG" \
+                --region "$AWS_REGION" \
+                --query 'AutoScalingGroups[].{Name:AutoScalingGroupName,Desired:DesiredCapacity,Instances:Instances[].{ID:InstanceId,State:LifecycleState,Health:HealthStatus}}' \
+                --output json || true
+            done
+          done
+
           echo "===== NODE DETAILS ====="
           kubectl describe nodes || true
 
