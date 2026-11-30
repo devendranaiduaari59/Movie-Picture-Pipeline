@@ -94,6 +94,19 @@ jobs:
         run: |
           aws eks update-kubeconfig --region "$AWS_REGION" --name "$EKS_CLUSTER_NAME"
 
+      - name: Check EKS Nodes
+        run: |
+          echo "===== NODE STATUS ====="
+          kubectl get nodes -o wide
+
+          echo "===== NODE GROUPS ====="
+          aws eks list-nodegroups \
+            --cluster-name "$EKS_CLUSTER_NAME" \
+            --region "$AWS_REGION"
+
+          echo "===== NODE DETAILS ====="
+          kubectl describe nodes || true
+
       - name: Deploy Backend Image
         run: |
           IMAGE_URI="$AWS_ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com/$ECR_REPOSITORY:$GITHUB_SHA"
