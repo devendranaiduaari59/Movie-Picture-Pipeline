@@ -10,54 +10,76 @@ on:
       - '.github/workflows/backend-cd.yaml'
   workflow_dispatch:
 
-permissions:
-  contents: read
-
 env:
   AWS_REGION: us-east-1
   AWS_ACCOUNT_ID: '224429379372'
   ECR_REPOSITORY: backend
   EKS_CLUSTER_NAME: cluster
 
+permissions:
+  contents: read
+
 jobs:
   lint:
-    name: Lint Backend
+    name: Backend Lint
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: starter/backend
+
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
         with:
           python-version: '3.10'
-      - run: pip install pipenv
-      - run: pipenv install --dev --deploy
-      - run: pipenv run lint
+
+      - name: Install Pipenv
+        run: pip install pipenv
+
+      - name: Install Backend Dependencies
+        working-directory: starter/backend
+        run: pipenv install --dev --deploy
+
+      - name: Run Backend Lint
+        working-directory: starter/backend
+        run: pipenv run lint
 
   test:
-    name: Test Backend
+    name: Backend Tests
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: starter/backend
+
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
         with:
           python-version: '3.10'
-      - run: pip install pipenv
-      - run: pipenv install --dev --deploy
-      - run: pipenv run test
+
+      - name: Install Pipenv
+        run: pip install pipenv
+
+      - name: Install Backend Dependencies
+        working-directory: starter/backend
+        run: pipenv install --dev --deploy
+
+      - name: Run Backend Tests
+        working-directory: starter/backend
+        run: pipenv run test
 
   build-and-push:
     name: Build and Push Backend Image
     runs-on: ubuntu-latest
-    needs: [lint, test]
-    steps:
-      - uses: actions/checkout@v4
+    needs:
+      - lint
+      - test
 
-      - name: Configure AWS credentials
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Configure AWS Credentials
         uses: aws-actions/configure-aws-credentials@v4
         with:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
@@ -69,20 +91,30 @@ jobs:
         id: login-ecr
         uses: aws-actions/amazon-ecr-login@v2
 
-      - name: Build and Push Backend Image
+      - name: Build Backend Docker Image
         env:
           ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
           IMAGE_TAG: ${{ github.sha }}
         run: |
-          docker build -t "$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG" ./starter/backend
+          docker build \
+            -t "$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG" \
+            ./starter/backend
+
+      - name: Push Backend Docker Image
+        env:
+          ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
           docker push "$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG"
 
   deploy:
     name: Deploy Backend to EKS
     runs-on: ubuntu-latest
-    needs: build-and-push
+    needs:
+      - build-and-push
+
     steps:
-      - name: Configure AWS credentials
+      - name: Configure AWS Credentials
         uses: aws-actions/configure-aws-credentials@v4
         with:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
@@ -92,20 +124,50 @@ jobs:
 
       - name: Configure kubectl
         run: |
-          aws eks update-kubeconfig --region "$AWS_REGION" --name "$EKS_CLUSTER_NAME"
+          aws eks update-kubeconfig \
+            --name "$EKS_CLUSTER_NAME" \
+            --region "$AWS_REGION"
 
-      - name: Check EKS Nodes
+      - name: Check EKS Cluster and Worker Nodes
         run: |
-          echo "===== NODE STATUS ====="
-          kubectl get nodes -o wide
+          echo "===== EKS CLUSTER ====="
+          aws eks describe-cluster \
+            --name "$EKS_CLUSTER_NAME" \
+            --region "$AWS_REGION" \
+            --query 'cluster.{Name:name,Status:status,Version:version}' \
+            --output table
 
-          echo "===== NODE GROUPS ====="
+          echo "===== KUBERNETES NODES ====="
+          kubectl get nodes -o wide || true
+
+          echo "===== EKS NODE GROUPS ====="
           aws eks list-nodegroups \
             --cluster-name "$EKS_CLUSTER_NAME" \
-            --region "$AWS_REGION"
+            --region "$AWS_REGION" || true
+
+          echo "===== NODE GROUP DETAILS ====="
+          NODE_GROUPS=$(aws eks list-nodegroups \
+            --cluster-name "$EKS_CLUSTER_NAME" \
+            --region "$AWS_REGION" \
+            --query 'nodegroups[]' \
+            --output text)
+
+          for NG in $NODE_GROUPS; do
+            echo "Inspecting node group: $NG"
+
+            aws eks describe-nodegroup \
+              --cluster-name "$EKS_CLUSTER_NAME" \
+              --nodegroup-name "$NG" \
+              --region "$AWS_REGION" \
+              --query 'nodegroup.{Name:nodegroupName,Status:status,Health:health.issues,Scaling:scalingConfig,InstanceTypes:instanceTypes}' \
+              --output json || true
+          done
 
           echo "===== NODE DETAILS ====="
           kubectl describe nodes || true
+
+          echo "===== EXISTING PODS ====="
+          kubectl get pods -o wide -A || true
 
       - name: Deploy Backend Image
         run: |
@@ -116,6 +178,7 @@ jobs:
           kubectl set image deployment/backend backend="$IMAGE_URI"
 
           if ! kubectl rollout status deployment/backend --timeout=180s; then
+
             echo "===== DEPLOYMENT DETAILS ====="
             kubectl describe deployment backend || true
 
@@ -126,10 +189,15 @@ jobs:
             kubectl describe pods || true
 
             echo "===== BACKEND CONTAINER LOGS ====="
-            kubectl logs deployment/backend --all-containers=true --tail=100 || true
+            kubectl logs deployment/backend \
+              --all-containers=true \
+              --tail=100 || true
 
             echo "===== RECENT KUBERNETES EVENTS ====="
-            kubectl get events --sort-by=.lastTimestamp | tail -40 || true
+            kubectl get events \
+              --sort-by=.lastTimestamp | tail -40 || true
 
             exit 1
           fi
+
+          echo "Backend deployment completed successfully!"
